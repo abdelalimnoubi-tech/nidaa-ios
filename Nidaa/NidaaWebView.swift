@@ -149,18 +149,21 @@ struct NidaaWebView: UIViewRepresentable {
             pushStatus("bridge_ready")
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            let msg = error.localizedDescription
-            let js = """
-            document.documentElement.innerHTML = '<body style="background:#111;color:#fff;font-family:sans-serif;padding:24px;direction:rtl">'
-              + '<h2>نداء</h2><p>تعذر تحميل الصفحة</p><p style="opacity:.7">\(msg.replacingOccurrences(of: "'", with: ""))</p>'
-              + '<p style="opacity:.5">API: \(NidaaConfig.apiBase)</p></body>';
-            """
+        func showLoadError(_ webView: WKWebView, error: Error) {
+            let safe = error.localizedDescription
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\n", with: " ")
+            let js = "document.body.innerHTML='<div style=\"color:#fff;padding:24px;font-family:sans-serif\">Nidaa load error:<br/>" + safe + "</div>';"
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
 
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            showLoadError(webView, error: error)
+        }
+
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+            showLoadError(webView, error: error)
         }
 
         func webView(
