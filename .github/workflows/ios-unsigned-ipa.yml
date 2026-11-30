@@ -1,0 +1,31 @@
+# Backup free path if Codemagic UI delayed — GitHub Actions macOS → unsigned IPA
+name: Nidaa unsigned IPA
+on:
+  workflow_dispatch:
+jobs:
+  ipa:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: XcodeGen + unsigned IPA
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          cd "${GITHUB_WORKSPACE}"
+          if [ -f ios/project.yml ]; then cd ios; fi
+          xcodegen generate
+          DERIVED="${GITHUB_WORKSPACE}/build/DerivedData"
+          mkdir -p "$DERIVED" "${GITHUB_WORKSPACE}/build/Payload"
+          xcodebuild -project Nidaa.xcodeproj -scheme Nidaa -configuration Release \
+            -sdk iphoneos -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO build
+          APP=$(find "$DERIVED/Build/Products" -name "Nidaa.app" -type d | head -1)
+          rm -rf "${GITHUB_WORKSPACE}/build/Payload"/*
+          mkdir -p "${GITHUB_WORKSPACE}/build/Payload"
+          cp -R "$APP" "${GITHUB_WORKSPACE}/build/Payload/"
+          cd "${GITHUB_WORKSPACE}/build"
+          zip -r Nidaa-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nidaa-unsigned-ipa
+          path: build/Nidaa-unsigned.ipa

@@ -1,0 +1,187 @@
+import SwiftUI
+import WebKit
+
+/// WKWebView + AndroidSip-compatible bridge so www/app.js needs zero changes.
+struct NidaaWebView: UIViewRepresentable {
+    let url: URL
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.websiteDataStore = .default()
+
+        let uc = cfg.userContentController
+        uc.add(context.coordinator, name: "AndroidSip")
+        uc.addUserScript(WKUserScript(
+            source: Self.bridgeJS,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
+        web.scrollView.bounces = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.isOpaque = false
+        web.backgroundColor = .black
+        web.customUserAgent = "NidaaIOS/\(NidaaConfig.versionName) (iPhone; native_sip=1)"
+
+        context.coordinator.webView = web
+        SipEngine.shared.onStatus = { [weak coord = context.coordinator] msg in
+            coord?.pushStatus(msg)
+        }
+        SipEngine.shared.bootstrapAudio()
+
+        web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60))
+        return web
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    /// Mirrors Android MainActivity.injectNativeSipBridge + SipBridge @JavascriptInterface.
+    static let bridgeJS = """
+    (function () {
+      if (window.__NIDAA_IOS_BRIDGE__) return;
+      window.__NIDAA_IOS_BRIDGE__ = true;
+      window.NIDAA_NATIVE_SIP = true;
+      window.NIDAA_PLATFORM = 'ios';
+
+      function post(action, payload) {
+        try {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.AndroidSip) {
+            window.webkit.messageHandlers.AndroidSip.postMessage(
+              JSON.stringify(Object.assign({ action: action }, payload || {}))
+            );
+          }
+        } catch (e) {}
+      }
+
+      window.AndroidSip = {
+        dial: function (target) { post('dial', { target: String(target || '') }); },
+        hangup: function () { post('hangup'); },
+        toggleMute: function () { post('toggleMute'); },
+        isReady: function () {
+          return !!(window.__NIDAA_SIP_READY__);
+        },
+        getAppVersion: function () {
+          return '\(NidaaConfig.versionName)';
+        },
+        onStatus: function (msg) {
+          try {
+            if (typeof window.onNativeSipStatus === 'function') {
+              window.onNativeSipStatus(String(msg || ''));
+            }
+            var ev = new CustomEvent('nidaa-sip-status', { detail: String(msg || '') });
+            window.dispatchEvent(ev);
+          } catch (e) {}
+        }
+      };
+
+      window.__NIDAA_SIP_READY__ = false;
+      console.log('[nidaa-ios] AndroidSip bridge injected');
+    })();
+    """
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+        weak var webView: WKWebView?
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "AndroidSip" else { return }
+            let dict: [String: Any]
+            if let s = message.body as? String,
+               let data = s.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                dict = obj
+            } else if let obj = message.body as? [String: Any] {
+                dict = obj
+            } else {
+                return
+            }
+            let action = (dict["action"] as? String) ?? ""
+            switch action {
+            case "dial":
+                SipEngine.shared.dial((dict["target"] as? String) ?? "")
+            case "hangup":
+                SipEngine.shared.hangup()
+            case "toggleMute":
+                SipEngine.shared.toggleMute()
+            case "isReady":
+                pushReady(SipEngine.shared.isReady())
+            default:
+                break
+            }
+        }
+
+        func pushStatus(_ msg: String) {
+            let escaped = msg
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\n", with: " ")
+            let js = """
+            (function(){
+              try {
+                window.__NIDAA_SIP_READY__ = true;
+                if (window.AndroidSip && typeof window.AndroidSip.onStatus === 'function') {
+                  window.AndroidSip.onStatus('\(escaped)');
+                }
+              } catch(e) {}
+            })();
+            """
+            DispatchQueue.main.async { [weak self] in
+                self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+
+        func pushReady(_ ready: Bool) {
+            let js = "window.__NIDAA_SIP_READY__ = \(ready ? "true" : "false");"
+            DispatchQueue.main.async { [weak self] in
+                self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            pushReady(SipEngine.shared.isReady())
+            pushStatus("bridge_ready")
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let u = navigationAction.request.url else {
+                decisionHandler(.allow)
+                return
+            }
+            let s = u.absoluteString
+            let api = NidaaConfig.apiBase
+            if s.hasPrefix(api) || s.hasPrefix("about:") || s.hasPrefix("blob:") {
+                decisionHandler(.allow)
+                return
+            }
+            // External http(s) → Safari; keep WebView on Nidaa
+            if u.scheme == "http" || u.scheme == "https" {
+                UIApplication.shared.open(u)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if navigationAction.targetFrame == nil, let u = navigationAction.request.url {
+                webView.load(URLRequest(url: u))
+            }
+            return nil
+        }
+    }
+}

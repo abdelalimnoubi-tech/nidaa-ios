@@ -1,0 +1,36 @@
+# Generate Xcode project: xcodegen generate (on Codemagic / Mac cloud)
+name: Nidaa
+options:
+  bundleIdPrefix: com.edentik
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+targets:
+  Nidaa:
+    type: application
+    platform: iOS
+    sources:
+      - path: Nidaa
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.edentik.nidaa
+        PRODUCT_NAME: Nidaa
+        INFOPLIST_FILE: Nidaa/Info.plist
+        MARKETING_VERSION: "1.1.5"
+        CURRENT_PROJECT_VERSION: "17"
+        DEVELOPMENT_TEAM: "" # set in Codemagic
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_BITCODE: NO
+    info:
+      path: Nidaa/Info.plist
+      properties:
+        CFBundleDisplayName: نداء
+        UILaunchScreen: {}
+    entitlements:
+      path: Nidaa/Nidaa.entitlements

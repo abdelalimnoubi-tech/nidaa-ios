@@ -1,0 +1,59 @@
+# Unsigned IPA for Sideloadly/AltStore — no Apple Developer / no App Store Connect.
+# Free tier: mac_mini_m2 minutes. Does NOT touch API :8787.
+workflows:
+  nidaa-ios-ipa:
+    name: Nidaa IPA (unsigned)
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        XCODE_SCHEME: Nidaa
+        BUNDLE_ID: com.edentik.nidaa
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          brew install xcodegen
+      - name: Generate + build unsigned IPA
+        script: |
+          set -euo pipefail
+          ROOT="$CM_BUILD_DIR"
+          if [ -f "$ROOT/ios/project.yml" ]; then
+            cd "$ROOT/ios"
+          elif [ -f "$ROOT/project.yml" ]; then
+            cd "$ROOT"
+          else
+            echo "project.yml missing"; exit 1
+          fi
+          xcodegen generate
+          xcodebuild -list -project Nidaa.xcodeproj
+
+          DERIVED="$ROOT/build/DerivedData"
+          APP_OUT="$ROOT/build/Payload"
+          mkdir -p "$DERIVED" "$APP_OUT"
+
+          # Device build WITHOUT signing → package .ipa for Sideloadly
+          xcodebuild \
+            -project Nidaa.xcodeproj \
+            -scheme Nidaa \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$DERIVED" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+          APP=$(find "$DERIVED/Build/Products" -name "Nidaa.app" -type d | head -1)
+          test -n "$APP"
+          rm -rf "$APP_OUT"/*
+          mkdir -p "$APP_OUT"
+          cp -R "$APP" "$APP_OUT/"
+          cd "$ROOT/build"
+          rm -f Nidaa-unsigned.ipa
+          zip -r Nidaa-unsigned.ipa Payload
+          ls -lh Nidaa-unsigned.ipa
+          echo "IPA_READY=$ROOT/build/Nidaa-unsigned.ipa"
+    artifacts:
+      - build/Nidaa-unsigned.ipa
+      - build/**/*.ipa
