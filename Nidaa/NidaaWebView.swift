@@ -26,8 +26,9 @@ struct NidaaWebView: UIViewRepresentable {
         web.uiDelegate = context.coordinator
         web.scrollView.bounces = false
         web.scrollView.contentInsetAdjustmentBehavior = .never
-        web.isOpaque = false
+        web.isOpaque = true
         web.backgroundColor = .black
+        web.scrollView.backgroundColor = .black
         web.customUserAgent = "NidaaIOS/\(NidaaConfig.versionName) (iPhone; native_sip=1)"
 
         context.coordinator.webView = web
@@ -148,6 +149,20 @@ struct NidaaWebView: UIViewRepresentable {
             pushStatus("bridge_ready")
         }
 
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let msg = error.localizedDescription
+            let js = """
+            document.documentElement.innerHTML = '<body style="background:#111;color:#fff;font-family:sans-serif;padding:24px;direction:rtl">'
+              + '<h2>نداء</h2><p>تعذر تحميل الصفحة</p><p style="opacity:.7">\(msg.replacingOccurrences(of: "'", with: ""))</p>'
+              + '<p style="opacity:.5">API: \(NidaaConfig.apiBase)</p></body>';
+            """
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            webView(webView, didFailProvisionalNavigation: navigation, withError: error)
+        }
+
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
@@ -158,12 +173,22 @@ struct NidaaWebView: UIViewRepresentable {
                 return
             }
             let s = u.absoluteString
-            let api = NidaaConfig.apiBase
-            if s.hasPrefix(api) || s.hasPrefix("about:") || s.hasPrefix("blob:") {
+            if s.hasPrefix("about:") || s.hasPrefix("blob:") || s.hasPrefix("data:") {
                 decisionHandler(.allow)
                 return
             }
-            // External http(s) → Safari; keep WebView on Nidaa
+            // Keep API + auth CDNs inside WebView (do not bounce to Safari)
+            if let host = u.host?.lowercased() {
+                let allowSuffixes = [
+                    "5.129.232.224",
+                    "googleapis.com", "gstatic.com", "google.com", "googleusercontent.com",
+                    "firebaseapp.com", "firebaseio.com", "cloudflare.com", "stripe.com"
+                ]
+                if allowSuffixes.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+                    decisionHandler(.allow)
+                    return
+                }
+            }
             if u.scheme == "http" || u.scheme == "https" {
                 UIApplication.shared.open(u)
                 decisionHandler(.cancel)
