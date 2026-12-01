@@ -7,10 +7,9 @@ enum NidaaConfig {
     static let sipUser = "nidaaapp"
     static let sipPass = "Nawal@2026"
 
-    static let versionName = "1.1.12-ios"
-    static let versionCode = 24
+    static let versionName = "1.1.13-ios"
+    static let versionCode = 25
 
-    /// Direct API URL (Android-identical). No localhost proxy.
     static var appURL: URL {
         var c = URLComponents(string: apiBase)!
         c.queryItems = [

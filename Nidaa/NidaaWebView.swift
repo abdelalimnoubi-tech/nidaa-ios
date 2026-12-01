@@ -104,18 +104,11 @@ struct NidaaWebView: UIViewRepresentable {
     })();
     """
 
-    /// UI/call patches iOS only — never shipped to Android WebView / API.
+    /// UI/call patches iOS only — never shipped to Android WebView.
     static let iosUiPatchJS = """
     (function () {
       if (window.__NIDAA_IOS_UI_PATCH__) return;
       window.__NIDAA_IOS_UI_PATCH__ = true;
-
-      function hasFbSession() {
-        try {
-          var s = JSON.parse(localStorage.getItem('nidaa_fb_session_v1') || 'null');
-          return !!(s && s.localId && s.idToken);
-        } catch (e) { return false; }
-      }
 
       function syncGoogleBusy() {
         try {
@@ -124,24 +117,19 @@ struct NidaaWebView: UIViewRepresentable {
           if (!btn) return;
           var txt = (err && !err.hidden) ? String(err.textContent || '') : '';
           var busy = /جاري|Opening|redirect/i.test(txt);
-          var leftSplash = !document.querySelector('.view.splash.active');
-          var hide = busy || hasFbSession() || leftSplash;
-          btn.hidden = !!hide;
-          btn.disabled = !!hide;
-          btn.style.display = hide ? 'none' : '';
-          btn.style.pointerEvents = hide ? 'none' : '';
-          btn.setAttribute('aria-busy', hide ? 'true' : 'false');
-          var step3 = document.querySelector('.splash-step[data-step=\"3\"]');
-          if (step3 && hide && (busy || hasFbSession())) {
-            step3.classList.remove('on');
-            step3.setAttribute('aria-hidden', 'true');
-          }
+          btn.hidden = !!busy;
+          btn.disabled = !!busy;
+          btn.style.pointerEvents = busy ? 'none' : '';
+          btn.setAttribute('aria-busy', busy ? 'true' : 'false');
         } catch (e) {}
       }
 
-      function watchDom() {
+      function watchAuthErr() {
+        var err = document.getElementById('auth-err');
+        if (!err || err.__nidaaObs) return;
+        err.__nidaaObs = true;
         try {
-          new MutationObserver(syncGoogleBusy).observe(document.documentElement, {
+          new MutationObserver(syncGoogleBusy).observe(err, {
             attributes: true, childList: true, characterData: true, subtree: true
           });
         } catch (e2) {}
@@ -163,6 +151,7 @@ struct NidaaWebView: UIViewRepresentable {
         };
       }
 
+      // Stub dial (pas de Linphone) → ne pas rester bloqué sur Calling
       window.addEventListener('nidaa-sip-status', function (ev) {
         var m = String((ev && ev.detail) || '');
         if (m.indexOf('dial_stub') !== 0 && m.indexOf('dial_empty') !== 0) return;
@@ -170,7 +159,7 @@ struct NidaaWebView: UIViewRepresentable {
           var st = document.getElementById('call-state');
           if (st) st.textContent = 'Failed';
           var note = document.getElementById('sip-note');
-          if (note) note.textContent = 'iOS JsSIP — أعد المحاولة';
+          if (note) note.textContent = 'iOS: استخدم JsSIP — أعد المحاولة';
           setTimeout(function () {
             var h = document.getElementById('btn-hang');
             if (h) h.click();
@@ -179,7 +168,7 @@ struct NidaaWebView: UIViewRepresentable {
       });
 
       function boot() {
-        watchDom();
+        watchAuthErr();
         patchMicTimeout();
         syncGoogleBusy();
       }
@@ -188,9 +177,8 @@ struct NidaaWebView: UIViewRepresentable {
       } else {
         boot();
       }
-      setTimeout(boot, 300);
-      setTimeout(boot, 1200);
-      setInterval(syncGoogleBusy, 400);
+      setTimeout(boot, 400);
+      setTimeout(boot, 1500);
     })();
     """
 
