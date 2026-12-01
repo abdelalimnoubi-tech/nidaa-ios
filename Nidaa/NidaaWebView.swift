@@ -12,6 +12,8 @@ struct NidaaWebView: UIViewRepresentable {
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.websiteDataStore = .default()
+        // Append like Android (`NidaaAPK/1`) — do NOT replace UA (Google OAuth → 400)
+        cfg.applicationNameForUserAgent = "NidaaIOS/\(NidaaConfig.versionName)"
 
         let uc = cfg.userContentController
         uc.add(context.coordinator, name: "AndroidSip")
@@ -29,7 +31,7 @@ struct NidaaWebView: UIViewRepresentable {
         web.isOpaque = true
         web.backgroundColor = .black
         web.scrollView.backgroundColor = .black
-        web.customUserAgent = "NidaaIOS/\(NidaaConfig.versionName) (iPhone; native_sip=1)"
+        web.customUserAgent = nil
 
         context.coordinator.webView = web
         SipEngine.shared.onStatus = { [weak coord = context.coordinator] msg in
@@ -180,21 +182,24 @@ struct NidaaWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
-            // Keep API + auth CDNs inside WebView (do not bounce to Safari)
+            // Keep API + Google/Firebase auth entirely inside WKWebView (Safari breaks OAuth → 400)
             if let host = u.host?.lowercased() {
                 let allowSuffixes = [
                     "5.129.232.224",
                     "googleapis.com", "gstatic.com", "google.com", "googleusercontent.com",
+                    "ggpht.com", "youtube.com", "ytimg.com", "googleadservices.com",
                     "firebaseapp.com", "firebaseio.com", "cloudflare.com", "stripe.com"
                 ]
-                if allowSuffixes.contains(where: { host == $0 || host.hasSuffix(".\($0)") }) {
+                let allowContains = ["google", "firebase", "gstatic", "googleapis"]
+                if allowSuffixes.contains(where: { host == $0 || host.hasSuffix(".\($0)") })
+                    || allowContains.contains(where: { host.contains($0) }) {
                     decisionHandler(.allow)
                     return
                 }
             }
+            // Default: stay in WebView for http(s) — never force Safari for auth flows
             if u.scheme == "http" || u.scheme == "https" {
-                UIApplication.shared.open(u)
-                decisionHandler(.cancel)
+                decisionHandler(.allow)
                 return
             }
             decisionHandler(.allow)

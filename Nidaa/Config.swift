@@ -7,8 +7,8 @@ enum NidaaConfig {
     static let sipUser = "nidaaapp"
     static let sipPass = "Nawal@2026"
 
-    static let versionName = "1.1.6-ios"
-    static let versionCode = 18
+    static let versionName = "1.1.7-ios"
+    static let versionCode = 19
 
     static var appURL: URL {
         var c = URLComponents(string: apiBase)!
