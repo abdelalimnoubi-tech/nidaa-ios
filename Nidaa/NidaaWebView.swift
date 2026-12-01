@@ -104,11 +104,19 @@ struct NidaaWebView: UIViewRepresentable {
     })();
     """
 
-    /// UI/call patches iOS only — never shipped to Android WebView.
+    /// UI + SIP patches iOS only (Android APK / API inchangés).
+    /// Voix iPhone = JsSIP REGISTER→INVITE (WebRTC), pas le stub Linphone.
     static let iosUiPatchJS = """
     (function () {
       if (window.__NIDAA_IOS_UI_PATCH__) return;
       window.__NIDAA_IOS_UI_PATCH__ = true;
+
+      function hasFbSession() {
+        try {
+          var s = JSON.parse(localStorage.getItem('nidaa_fb_session_v1') || 'null');
+          return !!(s && s.localId && s.idToken);
+        } catch (e) { return false; }
+      }
 
       function syncGoogleBusy() {
         try {
@@ -117,68 +125,111 @@ struct NidaaWebView: UIViewRepresentable {
           if (!btn) return;
           var txt = (err && !err.hidden) ? String(err.textContent || '') : '';
           var busy = /جاري|Opening|redirect/i.test(txt);
-          btn.hidden = !!busy;
-          btn.disabled = !!busy;
-          btn.style.pointerEvents = busy ? 'none' : '';
-          btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+          var leftSplash = !document.querySelector('.view.splash.active');
+          var hide = busy || hasFbSession() || leftSplash;
+          btn.hidden = !!hide;
+          btn.disabled = !!hide;
+          btn.style.display = hide ? 'none' : '';
+          btn.style.pointerEvents = hide ? 'none' : '';
         } catch (e) {}
       }
 
-      function watchAuthErr() {
-        var err = document.getElementById('auth-err');
-        if (!err || err.__nidaaObs) return;
-        err.__nidaaObs = true;
-        try {
-          new MutationObserver(syncGoogleBusy).observe(err, {
-            attributes: true, childList: true, characterData: true, subtree: true
-          });
-        } catch (e2) {}
-        syncGoogleBusy();
-      }
-
-      function patchMicTimeout() {
-        if (!window.NidaaMedia || typeof window.NidaaMedia.startMic !== 'function') return;
-        if (window.NidaaMedia.__iosMicPatched) return;
-        window.NidaaMedia.__iosMicPatched = true;
-        var orig = window.NidaaMedia.startMic.bind(window.NidaaMedia);
-        window.NidaaMedia.startMic = function () {
-          return Promise.race([
-            orig(),
-            new Promise(function (resolve) {
-              setTimeout(function () { resolve({ ok: false, error: 'ios_mic_timeout' }); }, 7000);
-            })
-          ]);
+      function bindSipLikeAndroidButJsSip() {
+        if (!window.NidaaMedia) return;
+        if (window.__nidaaIosSipBound) return;
+        window.__nidaaIosSipBound = true;
+        // Garder l'implémentation JsSIP (INVITE WebRTC) — ne PAS remplacer par dial stub
+        if (typeof window.NidaaMedia.startSip === 'function' && !window.__nidaaWebStartSip) {
+          window.__nidaaWebStartSip = window.NidaaMedia.startSip.bind(window.NidaaMedia);
+        }
+        var webStart = window.__nidaaWebStartSip;
+        window.NidaaMedia.startMic = async function () {
+          try {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+              return { ok: false, error: 'no_media_devices' };
+            }
+            var stream = await Promise.race([
+              navigator.mediaDevices.getUserMedia({ audio: true, video: false }),
+              new Promise(function (_, rej) {
+                setTimeout(function () { rej(new Error('ios_mic_timeout')); }, 8000);
+              })
+            ]);
+            window.__nidaaMicStream = stream;
+            return { ok: true, ios: true };
+          } catch (e) {
+            var note = document.getElementById('sip-note');
+            if (note) note.textContent = 'ميكروفون: ' + (e && e.message ? e.message : e);
+            return { ok: false, error: String(e) };
+          }
         };
+        window.NidaaMedia.startSip = function (opts) {
+          opts = opts || {};
+          window.__nidaaSipCb = {
+            onProgress: opts.onProgress,
+            onConfirmed: opts.onConfirmed,
+            onFailed: opts.onFailed,
+            onEnded: opts.onEnded
+          };
+          window.__nidaaLastSipOpts = opts;
+          if (typeof webStart === 'function') {
+            return Promise.resolve(webStart(opts)).then(function (r) {
+              console.log('[nidaa-ios] JsSIP INVITE', r);
+              return r;
+            });
+          }
+          // Pas de JsSIP → échec clair (évite Calling éternel via dial_stub)
+          try {
+            if (opts.onFailed) opts.onFailed('jssip_missing');
+          } catch (e2) {}
+          return Promise.resolve({ ok: false, error: 'jssip_missing' });
+        };
+        window.NidaaMedia.stopSip = function () {
+          try { if (window.__nidaaWebStopSip) window.__nidaaWebStopSip(); } catch (e) {}
+          try { AndroidSip.hangup(); } catch (e3) {}
+        };
+        window.NidaaMedia.stopAll = function () {
+          try { if (window.NidaaMedia.stopSip) window.NidaaMedia.stopSip(); } catch (e) {}
+          try { if (window.NidaaMedia.stopMic) window.NidaaMedia.stopMic(); } catch (e4) {}
+          try { AndroidSip.hangup(); } catch (e5) {}
+        };
+        console.log('[nidaa-ios] SIP bridge: JsSIP INVITE + secure mic', window.isSecureContext);
       }
 
-      // Stub dial (pas de Linphone) → ne pas rester bloqué sur Calling
       window.addEventListener('nidaa-sip-status', function (ev) {
         var m = String((ev && ev.detail) || '');
         if (m.indexOf('dial_stub') !== 0 && m.indexOf('dial_empty') !== 0) return;
+        // Si un dial natif stub arrive: rejouer JsSIP avec derniers opts
+        var opts = window.__nidaaLastSipOpts;
+        if (opts && window.__nidaaWebStartSip) {
+          try { window.__nidaaWebStartSip(opts); return; } catch (e) {}
+        }
         try {
           var st = document.getElementById('call-state');
           if (st) st.textContent = 'Failed';
           var note = document.getElementById('sip-note');
-          if (note) note.textContent = 'iOS: استخدم JsSIP — أعد المحاولة';
+          if (note) note.textContent = 'SIP INVITE failed';
           setTimeout(function () {
             var h = document.getElementById('btn-hang');
             if (h) h.click();
-          }, 900);
+          }, 800);
         } catch (e3) {}
       });
 
       function boot() {
-        watchAuthErr();
-        patchMicTimeout();
         syncGoogleBusy();
+        bindSipLikeAndroidButJsSip();
+        try {
+          new MutationObserver(function () {
+            syncGoogleBusy();
+            bindSipLikeAndroidButJsSip();
+          }).observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+        } catch (e6) {}
       }
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', boot);
-      } else {
-        boot();
-      }
-      setTimeout(boot, 400);
-      setTimeout(boot, 1500);
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+      else boot();
+      setTimeout(boot, 300);
+      setTimeout(boot, 1200);
+      setInterval(syncGoogleBusy, 500);
     })();
     """
 

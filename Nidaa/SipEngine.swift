@@ -1,8 +1,9 @@
 import Foundation
 import AVFoundation
 
-/// P1 stub + hook for Linphone SDK (P2). Same surface as Android SipBridge.
-/// Does not touch the remote API — only local SIP peer registration later.
+/// Audio session + bridge status for iOS.
+/// Real SIP INVITE/voice = JsSIP/WebRTC in WKWebView (same Asterisk as Android Linphone).
+/// Native Linphone SDK = P2 later — not required for INVITE if secure context + mic OK.
 final class SipEngine {
     static let shared = SipEngine()
 
@@ -10,7 +11,6 @@ final class SipEngine {
     private(set) var muted = false
     private var inCall = false
 
-    /// Injected by WebView coordinator to push status → JS (AndroidSip.onStatus).
     var onStatus: ((String) -> Void)?
 
     private init() {}
@@ -19,7 +19,7 @@ final class SipEngine {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .defaultToSpeaker])
-            try session.setActive(true)
+            try session.setActive(true, options: [])
             ready = true
             emit("sip_audio_ready")
         } catch {
@@ -28,7 +28,7 @@ final class SipEngine {
         }
     }
 
-    /// P1: signals UI; P2: replace with Linphone Core dial.
+    /// Fallback only — primary path is JsSIP startSip (INVITE). Avoids eternal Calling.
     func dial(_ target: String) {
         let dest = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dest.isEmpty else {
@@ -38,7 +38,6 @@ final class SipEngine {
         if !ready { bootstrapAudio() }
         inCall = true
         muted = false
-        // P2: linphoneCore.invite("sip:\(dest)@\(NidaaConfig.sipHost)")
         emit("dial_stub:\(dest)")
         emit("call_outgoing:\(dest)")
     }
@@ -46,14 +45,13 @@ final class SipEngine {
     func hangup() {
         inCall = false
         muted = false
-        // P2: linphoneCore.terminateCall(...)
         emit("hangup_ok")
     }
 
-    func toggleMute() {
+    func toggleMute() -> Bool {
         muted.toggle()
-        // P2: linphoneCore.microphoneEnabled = !muted
         emit(muted ? "mute_on" : "mute_off")
+        return muted
     }
 
     func isReady() -> Bool { ready }
