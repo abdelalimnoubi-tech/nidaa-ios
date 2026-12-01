@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 
 /// WKWebView + AndroidSip-compatible bridge so www/app.js needs zero changes.
+/// iOS-only patches live in injected JS — does not modify the shared API / Android APK.
 struct NidaaWebView: UIViewRepresentable {
     let url: URL
 
@@ -27,6 +28,11 @@ struct NidaaWebView: UIViewRepresentable {
         uc.addUserScript(WKUserScript(
             source: Self.bridgeJS,
             injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
+        uc.addUserScript(WKUserScript(
+            source: Self.iosUiPatchJS,
+            injectionTime: .atDocumentEnd,
             forMainFrameOnly: true
         ))
 
@@ -58,6 +64,7 @@ struct NidaaWebView: UIViewRepresentable {
     (function () {
       if (window.__NIDAA_IOS_BRIDGE__) return;
       window.__NIDAA_IOS_BRIDGE__ = true;
+      // true → app.js prend le chemin JsSIP (media.mode jssip || native). Dial natif = stub seulement.
       window.NIDAA_NATIVE_SIP = true;
       window.NIDAA_PLATFORM = 'ios';
 
@@ -94,6 +101,84 @@ struct NidaaWebView: UIViewRepresentable {
 
       window.__NIDAA_SIP_READY__ = false;
       console.log('[nidaa-ios] AndroidSip bridge injected');
+    })();
+    """
+
+    /// UI/call patches iOS only — never shipped to Android WebView.
+    static let iosUiPatchJS = """
+    (function () {
+      if (window.__NIDAA_IOS_UI_PATCH__) return;
+      window.__NIDAA_IOS_UI_PATCH__ = true;
+
+      function syncGoogleBusy() {
+        try {
+          var err = document.getElementById('auth-err');
+          var btn = document.getElementById('btn-google');
+          if (!btn) return;
+          var txt = (err && !err.hidden) ? String(err.textContent || '') : '';
+          var busy = /جاري|Opening|redirect/i.test(txt);
+          btn.hidden = !!busy;
+          btn.disabled = !!busy;
+          btn.style.pointerEvents = busy ? 'none' : '';
+          btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+        } catch (e) {}
+      }
+
+      function watchAuthErr() {
+        var err = document.getElementById('auth-err');
+        if (!err || err.__nidaaObs) return;
+        err.__nidaaObs = true;
+        try {
+          new MutationObserver(syncGoogleBusy).observe(err, {
+            attributes: true, childList: true, characterData: true, subtree: true
+          });
+        } catch (e2) {}
+        syncGoogleBusy();
+      }
+
+      function patchMicTimeout() {
+        if (!window.NidaaMedia || typeof window.NidaaMedia.startMic !== 'function') return;
+        if (window.NidaaMedia.__iosMicPatched) return;
+        window.NidaaMedia.__iosMicPatched = true;
+        var orig = window.NidaaMedia.startMic.bind(window.NidaaMedia);
+        window.NidaaMedia.startMic = function () {
+          return Promise.race([
+            orig(),
+            new Promise(function (resolve) {
+              setTimeout(function () { resolve({ ok: false, error: 'ios_mic_timeout' }); }, 7000);
+            })
+          ]);
+        };
+      }
+
+      // Stub dial (pas de Linphone) → ne pas rester bloqué sur Calling
+      window.addEventListener('nidaa-sip-status', function (ev) {
+        var m = String((ev && ev.detail) || '');
+        if (m.indexOf('dial_stub') !== 0 && m.indexOf('dial_empty') !== 0) return;
+        try {
+          var st = document.getElementById('call-state');
+          if (st) st.textContent = 'Failed';
+          var note = document.getElementById('sip-note');
+          if (note) note.textContent = 'iOS: استخدم JsSIP — أعد المحاولة';
+          setTimeout(function () {
+            var h = document.getElementById('btn-hang');
+            if (h) h.click();
+          }, 900);
+        } catch (e3) {}
+      });
+
+      function boot() {
+        watchAuthErr();
+        patchMicTimeout();
+        syncGoogleBusy();
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', boot);
+      } else {
+        boot();
+      }
+      setTimeout(boot, 400);
+      setTimeout(boot, 1500);
     })();
     """
 
@@ -161,10 +246,52 @@ struct NidaaWebView: UIViewRepresentable {
             authPopup = nil
         }
 
+        /// iOS 15+ : sans ça getUserMedia/JsSIP reste bloqué → Calling 00:00.
+        @available(iOS 15.0, *)
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
+        ) {
+            decisionHandler(.grant)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             if webView === self.webView {
                 pushReady(SipEngine.shared.isReady())
                 pushStatus("bridge_ready")
+                // Re-patch si NidaaMedia a chargé après documentEnd
+                webView.evaluateJavaScript(
+                    """
+                    (function(){
+                      try {
+                        if (window.NidaaMedia && typeof window.NidaaMedia.startMic === 'function' && !window.NidaaMedia.__iosMicPatched) {
+                          window.NidaaMedia.__iosMicPatched = true;
+                          var orig = window.NidaaMedia.startMic.bind(window.NidaaMedia);
+                          window.NidaaMedia.startMic = function () {
+                            return Promise.race([
+                              orig(),
+                              new Promise(function (resolve) {
+                                setTimeout(function () { resolve({ ok: false, error: 'ios_mic_timeout' }); }, 7000);
+                              })
+                            ]);
+                          };
+                        }
+                        var err = document.getElementById('auth-err');
+                        var btn = document.getElementById('btn-google');
+                        if (btn && err) {
+                          var txt = err.hidden ? '' : String(err.textContent || '');
+                          var busy = /جاري|Opening|redirect/i.test(txt);
+                          btn.hidden = !!busy;
+                          btn.disabled = !!busy;
+                        }
+                      } catch (e) {}
+                    })();
+                    """,
+                    completionHandler: nil
+                )
             }
         }
 
@@ -243,7 +370,6 @@ struct NidaaWebView: UIViewRepresentable {
         }
 
         /// Vraie 2e WKWebView pour Firebase signInWithPopup (Android onCreateWindow).
-        /// Ne PAS recharger dans la WebView principale — ça casse l'opener / state OAuth.
         func webView(
             _ webView: WKWebView,
             createWebViewWith configuration: WKWebViewConfiguration,
@@ -254,7 +380,6 @@ struct NidaaWebView: UIViewRepresentable {
 
             dismissAuthPopup()
 
-            // Obligatoire: utiliser la configuration fournie par WebKit (partage process/cookies)
             let popup = WKWebView(frame: webView.bounds, configuration: configuration)
             popup.navigationDelegate = self
             popup.uiDelegate = self
@@ -265,7 +390,6 @@ struct NidaaWebView: UIViewRepresentable {
             popup.translatesAutoresizingMaskIntoConstraints = false
 
             guard let parent = webView.superview else {
-                // Fallback ultime: même vue (pire pour OAuth) plutôt que Safari
                 if let u = navigationAction.request.url {
                     webView.load(URLRequest(url: u))
                 }
