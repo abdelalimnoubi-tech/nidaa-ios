@@ -7,11 +7,18 @@ enum NidaaConfig {
     static let sipUser = "nidaaapp"
     static let sipPass = "Nawal@2026"
 
-    static let versionName = "1.1.9-ios"
-    static let versionCode = 21
+    static let versionName = "1.1.10-ios"
+    static let versionCode = 22
 
-    static var appURL: URL {
-        var c = URLComponents(string: apiBase)!
+    /// Prefer localhost proxy (secure context for mic). Fallback = remote IP.
+    static func appURL(viaLocalProxyPort port: UInt16?) -> URL {
+        let base: String
+        if let port, port > 0 {
+            base = "http://localhost:\(port)"
+        } else {
+            base = apiBase
+        }
+        var c = URLComponents(string: base)!
         c.queryItems = [
             URLQueryItem(name: "native_sip", value: "1"),
             URLQueryItem(name: "platform", value: "ios"),
