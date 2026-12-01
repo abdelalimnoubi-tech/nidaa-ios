@@ -124,13 +124,17 @@ struct NidaaWebView: UIViewRepresentable {
           var btn = document.getElementById('btn-google');
           if (!btn) return;
           var txt = (err && !err.hidden) ? String(err.textContent || '') : '';
-          var busy = /جاري|Opening|redirect/i.test(txt);
-          var leftSplash = !document.querySelector('.view.splash.active');
-          var hide = busy || hasFbSession() || leftSplash;
+          var busy = /جاري فتح Google|جاري إعادة|Opening Google/i.test(txt);
+          var onHome = !!document.querySelector('.view.active[data-view="home"]');
+          var hide = busy || (hasFbSession() && onHome);
+          // Toujours recliquable si pas busy — évite « clic = rien »
+          if (!busy) {
+            btn.disabled = false;
+            btn.style.pointerEvents = '';
+          }
           btn.hidden = !!hide;
-          btn.disabled = !!hide;
+          if (hide && busy) btn.disabled = true;
           btn.style.display = hide ? 'none' : '';
-          btn.style.pointerEvents = hide ? 'none' : '';
         } catch (e) {}
       }
 
@@ -252,11 +256,15 @@ struct NidaaWebView: UIViewRepresentable {
             let action = (dict["action"] as? String) ?? ""
             switch action {
             case "dial":
+                // Micro demandé au 1er appel seulement (pas au boot — sinon bloque Google)
+                Task { await AppPermissions.requestAll() }
                 SipEngine.shared.dial((dict["target"] as? String) ?? "")
             case "hangup":
                 SipEngine.shared.hangup()
             case "toggleMute":
                 SipEngine.shared.toggleMute()
+            case "requestPermissions":
+                Task { await AppPermissions.requestAll() }
             case "isReady":
                 pushReady(SipEngine.shared.isReady())
             default:

@@ -7,14 +7,12 @@ enum NidaaConfig {
     static let sipUser = "nidaaapp"
     static let sipPass = "Nawal@2026"
 
-    static let versionName = "1.1.14-ios"
-    static let versionCode = 26
+    static let versionName = "1.1.15-ios"
+    static let versionCode = 27
 
-    static func appURL(viaLocalProxy: Bool) -> URL {
-        let base = viaLocalProxy
-            ? "http://localhost:\(LocalApiProxy.shared.localURL.port ?? 18787)"
-            : apiBase
-        var c = URLComponents(string: base)!
+    /// URL API directe (Firebase Google marche). Pas de proxy localhost au boot.
+    static var appURL: URL {
+        var c = URLComponents(string: apiBase)!
         c.queryItems = [
             URLQueryItem(name: "native_sip", value: "1"),
             URLQueryItem(name: "platform", value: "ios"),
