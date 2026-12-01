@@ -3,23 +3,21 @@ import SwiftUI
 
 struct ContentView: View {
     @State private var url: URL?
-    @State private var errorText: String?
 
     var body: some View {
         Group {
             if let url {
                 NidaaWebView(url: url)
-            } else if let errorText {
-                Text(errorText)
-                    .foregroundStyle(.white)
-                    .padding()
             } else {
-                ProgressView("نداء…")
-                    .tint(.white)
+                ZStack {
+                    Color(red: 0.86, green: 0.18, blue: 0.22) // rouge Nidaa — pas noir mort
+                    ProgressView("نداء…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black)
         .ignoresSafeArea()
         .task {
             await bootstrap()
@@ -28,38 +26,51 @@ struct ContentView: View {
 
     @MainActor
     private func bootstrap() async {
-        // Permission micro NATIVE (dialogue système) — indépendant du WebView HTTP.
-        await requestMic()
+        // 1) Micro en parallèle (ne bloque JAMAIS l'UI)
+        Task.detached { await Self.requestMic() }
 
-        let port: UInt16 = await withCheckedContinuation { cont in
-            var done = false
-            LocalApiProxy.shared.start { result in
-                guard !done else { return }
-                done = true
-                switch result {
-                case .success(let p): cont.resume(returning: p)
-                case .failure:
-                    cont.resume(returning: 0)
-                }
-            }
-        }
-
-        if port == 0 {
-            // Fallback: URL directe (mic WebRTC peut échouer hors secure context)
-            errorText = nil
-            url = NidaaConfig.appURL(viaLocalProxyPort: nil)
-            return
-        }
-        url = NidaaConfig.appURL(viaLocalProxyPort: port)
+        // 2) Proxy localhost avec timeout court — sinon URL API directe (évite page noire)
+        let port = await Self.startProxyWithTimeout(seconds: 2.0)
+        url = NidaaConfig.appURL(viaLocalProxyPort: port > 0 ? port : nil)
     }
 
-    private func requestMic() async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            AVAudioSession.sharedInstance().requestRecordPermission { _ in
-                cont.resume()
+    private static func startProxyWithTimeout(seconds: Double) async -> UInt16 {
+        await withCheckedContinuation { cont in
+            var done = false
+            let finish: (UInt16) -> Void = { p in
+                guard !done else { return }
+                done = true
+                cont.resume(returning: p)
+            }
+            LocalApiProxy.shared.start { result in
+                switch result {
+                case .success(let p): finish(p)
+                case .failure: finish(0)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
+                finish(0)
             }
         }
-        SipEngine.shared.bootstrapAudio()
+    }
+
+    private static func requestMic() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            var resumed = false
+            let once = {
+                guard !resumed else { return }
+                resumed = true
+                cont.resume()
+            }
+            DispatchQueue.main.async {
+                AVAudioSession.sharedInstance().requestRecordPermission { _ in
+                    once()
+                }
+            }
+            // Si le dialogue ne revient jamais
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { once() }
+        }
+        await MainActor.run { SipEngine.shared.bootstrapAudio() }
     }
 }
 
