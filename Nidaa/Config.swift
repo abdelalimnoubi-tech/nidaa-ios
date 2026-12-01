@@ -7,8 +7,8 @@ enum NidaaConfig {
     static let sipUser = "nidaaapp"
     static let sipPass = "Nawal@2026"
 
-    static let versionName = "1.1.15-ios"
-    static let versionCode = 27
+    static let versionName = "1.1.16-ios"
+    static let versionCode = 28
 
     /// URL API directe (Firebase Google marche). Pas de proxy localhost au boot.
     static var appURL: URL {
