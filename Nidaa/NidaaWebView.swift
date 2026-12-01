@@ -210,7 +210,7 @@ struct NidaaWebView: UIViewRepresentable {
 
             // Popup Google → retour API Nidaa : charger dans la WebView principale (comme Android)
             if webView === authPopup {
-                let host = (u.host || "").lowercased()
+                let host = (u.host ?? "").lowercased()
                 if host == "5.129.232.224" || s.contains("5.129.232.224:8787") {
                     self.webView?.load(URLRequest(url: u))
                     dismissAuthPopup()
