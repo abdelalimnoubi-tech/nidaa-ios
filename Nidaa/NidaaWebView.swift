@@ -5,13 +5,20 @@ import WebKit
 struct NidaaWebView: UIViewRepresentable {
     let url: URL
 
+    private static let processPool = WKProcessPool()
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
         let cfg = WKWebViewConfiguration()
+        cfg.processPool = Self.processPool
         cfg.allowsInlineMediaPlayback = true
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.websiteDataStore = .default()
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
+        if #available(iOS 14.0, *) {
+            cfg.defaultWebpagePreferences.allowsContentJavaScript = true
+        }
         // Append like Android (`NidaaAPK/1`) — do NOT replace UA (Google OAuth → 400)
         cfg.applicationNameForUserAgent = "NidaaIOS/\(NidaaConfig.versionName)"
 
@@ -32,6 +39,7 @@ struct NidaaWebView: UIViewRepresentable {
         web.backgroundColor = .black
         web.scrollView.backgroundColor = .black
         web.customUserAgent = nil
+        web.allowsBackForwardNavigationGestures = false
 
         context.coordinator.webView = web
         SipEngine.shared.onStatus = { [weak coord = context.coordinator] msg in
@@ -91,6 +99,7 @@ struct NidaaWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         weak var webView: WKWebView?
+        private weak var authPopup: WKWebView?
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "AndroidSip" else { return }
@@ -146,12 +155,28 @@ struct NidaaWebView: UIViewRepresentable {
             }
         }
 
+        private func dismissAuthPopup() {
+            guard let popup = authPopup else { return }
+            popup.removeFromSuperview()
+            authPopup = nil
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            pushReady(SipEngine.shared.isReady())
-            pushStatus("bridge_ready")
+            if webView === self.webView {
+                pushReady(SipEngine.shared.isReady())
+                pushStatus("bridge_ready")
+            }
         }
 
         func showLoadError(_ webView: WKWebView, error: Error) {
+            // Ignore cancel / frame load interrupted (popup close)
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+            if ns.domain == "WebKitErrorDomain" && ns.code == 102 { return }
+            guard webView === self.webView else {
+                dismissAuthPopup()
+                return
+            }
             let safe = error.localizedDescription
                 .replacingOccurrences(of: "\\", with: "\\\\")
                 .replacingOccurrences(of: "'", with: "\\'")
@@ -182,6 +207,18 @@ struct NidaaWebView: UIViewRepresentable {
                 decisionHandler(.allow)
                 return
             }
+
+            // Popup Google → retour API Nidaa : charger dans la WebView principale (comme Android)
+            if webView === authPopup {
+                let host = (u.host || "").lowercased()
+                if host == "5.129.232.224" || s.contains("5.129.232.224:8787") {
+                    self.webView?.load(URLRequest(url: u))
+                    dismissAuthPopup()
+                    decisionHandler(.cancel)
+                    return
+                }
+            }
+
             // Keep API + Google/Firebase auth entirely inside WKWebView (Safari breaks OAuth → 400)
             if let host = u.host?.lowercased() {
                 let allowSuffixes = [
@@ -205,16 +242,51 @@ struct NidaaWebView: UIViewRepresentable {
             decisionHandler(.allow)
         }
 
+        /// Vraie 2e WKWebView pour Firebase signInWithPopup (Android onCreateWindow).
+        /// Ne PAS recharger dans la WebView principale — ça casse l'opener / state OAuth.
         func webView(
             _ webView: WKWebView,
             createWebViewWith configuration: WKWebViewConfiguration,
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let u = navigationAction.request.url {
-                webView.load(URLRequest(url: u))
+            guard navigationAction.targetFrame == nil else { return nil }
+
+            dismissAuthPopup()
+
+            // Obligatoire: utiliser la configuration fournie par WebKit (partage process/cookies)
+            let popup = WKWebView(frame: webView.bounds, configuration: configuration)
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.scrollView.bounces = false
+            popup.scrollView.contentInsetAdjustmentBehavior = .never
+            popup.isOpaque = true
+            popup.backgroundColor = .white
+            popup.translatesAutoresizingMaskIntoConstraints = false
+
+            guard let parent = webView.superview else {
+                // Fallback ultime: même vue (pire pour OAuth) plutôt que Safari
+                if let u = navigationAction.request.url {
+                    webView.load(URLRequest(url: u))
+                }
+                return nil
             }
-            return nil
+
+            parent.addSubview(popup)
+            NSLayoutConstraint.activate([
+                popup.leadingAnchor.constraint(equalTo: parent.leadingAnchor),
+                popup.trailingAnchor.constraint(equalTo: parent.trailingAnchor),
+                popup.topAnchor.constraint(equalTo: parent.topAnchor),
+                popup.bottomAnchor.constraint(equalTo: parent.bottomAnchor),
+            ])
+            authPopup = popup
+            return popup
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            if webView === authPopup {
+                dismissAuthPopup()
+            }
         }
     }
 }
