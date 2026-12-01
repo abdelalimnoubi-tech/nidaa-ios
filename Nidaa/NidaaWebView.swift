@@ -64,7 +64,8 @@ struct NidaaWebView: UIViewRepresentable {
     (function () {
       try {
         var h = (location.hostname || '');
-        if (h !== '5.129.232.224' && h !== 'localhost' && h !== '127.0.0.1') return;
+        if (h !== '5.129.232.224' && h !== 'localhost' && h !== '127.0.0.1'
+            && h !== 'nidaa.5.129.232.224.sslip.io' && h !== 'nidaa.noota.it') return;
       } catch (e0) { return; }
       if (window.__NIDAA_IOS_BRIDGE__) return;
       window.__NIDAA_IOS_BRIDGE__ = true;
@@ -104,7 +105,8 @@ struct NidaaWebView: UIViewRepresentable {
     (function () {
       try {
         var h = (location.hostname || '');
-        if (h !== '5.129.232.224' && h !== 'localhost' && h !== '127.0.0.1') return;
+        if (h !== '5.129.232.224' && h !== 'localhost' && h !== '127.0.0.1'
+            && h !== 'nidaa.5.129.232.224.sslip.io' && h !== 'nidaa.noota.it') return;
       } catch (e0) { return; }
       if (window.__NIDAA_IOS_UI_PATCH__) return;
       window.__NIDAA_IOS_UI_PATCH__ = true;
@@ -179,7 +181,8 @@ struct NidaaWebView: UIViewRepresentable {
       // Pas de MutationObserver global (trop agressif pendant redirect Google)
       setInterval(function () {
         try {
-          if ((location.hostname || '') === '5.129.232.224') {
+          var hh = (location.hostname || '');
+          if (hh === '5.129.232.224' || hh === 'nidaa.5.129.232.224.sslip.io' || hh === 'nidaa.noota.it') {
             syncGoogleBusy();
             bindSip();
           }
@@ -255,7 +258,11 @@ struct NidaaWebView: UIViewRepresentable {
 
         private func isNidaaHost(_ host: String?) -> Bool {
             guard let host = host?.lowercased() else { return false }
-            return host == "5.129.232.224" || host == "localhost" || host == "127.0.0.1"
+            return host == "5.129.232.224"
+                || host == "localhost"
+                || host == "127.0.0.1"
+                || host == "nidaa.5.129.232.224.sslip.io"
+                || host == "nidaa.noota.it"
         }
 
         @available(iOS 15.0, *)
